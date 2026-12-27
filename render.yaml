@@ -1,0 +1,17 @@
+services:
+  - type: web
+    name: free-home-line-relay
+    runtime: node
+    plan: free
+    region: singapore
+    rootDir: relay-entry
+    buildCommand: npm install
+    startCommand: npm start
+    healthCheckPath: /
+    envVars:
+      - key: NODE_VERSION
+        value: "22"
+      # Line config JSON (contains the upstream proxy host and the line
+      # UUID). Set it in the Render dashboard; never commit a real value.
+      - key: CONFIG_JSON
+        sync: false
