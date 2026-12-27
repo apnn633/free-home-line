@@ -67,6 +67,11 @@ const CONFIG_URL = process.env.CONFIG_URL || '';
 // mirror's tolerant mode). The header is only sent to the CONFIG_URL
 // host, never across a redirect to a different host.
 const CONFIG_TOKEN = process.env.CONFIG_TOKEN || '';
+// Inline line config (JSON in an env var). When set, it takes precedence
+// over CONFIG_URL, so a single-line deployment needs no separate secret
+// config host; rotating the upstream then means updating the env var and
+// restarting/redeploying instead of hot-reloading from CONFIG_URL.
+const CONFIG_JSON = process.env.CONFIG_JSON || '';
 let CONFIG_HOST = '';
 try { CONFIG_HOST = new URL(CONFIG_URL).host; } catch {}
 const envNum = (v, d) => { const n = Number(v); return v !== undefined && Number.isFinite(n) && n >= 0 ? n : d; };
@@ -219,7 +224,32 @@ function fetchFailed(reason) {
   scheduleFetch(fetchFailures < 3 ? 30 * 1000 : 5 * 60 * 1000);
 }
 
+function applyConfig(cfg) {
+  const next = {};
+  for (const [id, l] of Object.entries((cfg && cfg.lines) || {})) {
+    const ub = uuidBytes(l.uuid);
+    if (ub && l.path && l.ur_host && l.ur_port) {
+      next[l.path] = { uuidBuf: ub, ur_host: l.ur_host, ur_port: l.ur_port, id };
+    }
+  }
+  if (!Object.keys(next).length) return false;
+  LINES = next;
+  console.log('config loaded:', Object.keys(next).join(','));
+  warmSyncPools();
+  return true;
+}
+
 function fetchConfig(url, redirectsLeft) {
+  if (CONFIG_JSON) {
+    try {
+      if (!applyConfig(JSON.parse(CONFIG_JSON))) {
+        console.error('config load failed: CONFIG_JSON has no usable lines');
+      }
+    } catch (e) {
+      console.error('config load failed: CONFIG_JSON parse error:', e.message);
+    }
+    return;
+  }
   if (!CONFIG_URL) return;
   const target = url || CONFIG_URL;
   const hops = redirectsLeft === undefined ? 3 : redirectsLeft;
@@ -256,20 +286,9 @@ function fetchConfig(url, redirectsLeft) {
         return fail(`status ${status} body: ${body.slice(0, 80)}`);
       }
       try {
-        const cfg = JSON.parse(body);
-        const next = {};
-        for (const [id, l] of Object.entries(cfg.lines || {})) {
-          const ub = uuidBytes(l.uuid);
-          if (ub && l.path && l.ur_host && l.ur_port) {
-            next[l.path] = { uuidBuf: ub, ur_host: l.ur_host, ur_port: l.ur_port, id };
-          }
-        }
-        if (Object.keys(next).length) {
+        if (applyConfig(JSON.parse(body))) {
           settled = true;
-          LINES = next;
           fetchFailures = 0;
-          console.log('config loaded:', Object.keys(next).join(','));
-          warmSyncPools();
           scheduleFetch(5 * 60 * 1000);
         } else {
           fail(`status ${status} but no usable lines, body: ${body.slice(0, 80)}`);
@@ -282,7 +301,6 @@ function fetchConfig(url, redirectsLeft) {
   req.setTimeout(15000, () => { req.destroy(); fail('request timeout'); });
   req.on('error', (e) => fail(`network error: ${e.message}`));
 }
-fetchConfig();
 
 const server = http.createServer((req, res) => {
   res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
@@ -383,6 +401,10 @@ function warmSyncPools() {
 }
 const warmSweeper = setInterval(warmSyncPools, 20000);
 if (warmSweeper.unref) warmSweeper.unref();
+
+// Initial config load, after the warm-pool state above exists (the
+// CONFIG_JSON path applies synchronously and syncs warm pools).
+fetchConfig();
 
 // --- dialing ------------------------------------------------------------
 // One dial attempt: TLS (warm socket if offered) + CONNECT. cb fires
